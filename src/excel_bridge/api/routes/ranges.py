@@ -1,16 +1,20 @@
 """Range read, write, formula, clear, format, and row insertion routes."""
 
-from fastapi import APIRouter
+from typing import Annotated
+
+from fastapi import APIRouter, Query
 
 from excel_bridge.api.dependencies import AuthDep, RuntimeDep
 from excel_bridge.models.range import (
     ClearRangeRequest,
+    FindCellsMatch,
     FormatRangeRequest,
     InsertRowsRequest,
     InsertRowsResponse,
     ReadFormulasResponse,
     ReadRangeResponse,
     SetFormulaRequest,
+    UsedRangeResponse,
     WriteRangeRequest,
     WriteRangeResponse,
 )
@@ -121,6 +125,29 @@ async def format_range(
         address=address,
         formatting=body.formatting,
     )
+
+
+@router.get("/sheets/{sheet}/used-range", response_model=UsedRangeResponse)
+async def get_used_range(
+    *,
+    sheet: str,
+    runtime: RuntimeDep,
+    _auth: AuthDep,
+) -> UsedRangeResponse:
+    """Return populated range bounds for a worksheet."""
+    return await runtime.get_used_range(sheet)
+
+
+@router.get("/sheets/{sheet}/find", response_model=list[FindCellsMatch])
+async def find_cells(
+    *,
+    sheet: str,
+    query: Annotated[str, Query(min_length=1)],
+    runtime: RuntimeDep,
+    _auth: AuthDep,
+) -> list[FindCellsMatch]:
+    """Search populated cells in a worksheet for matching text."""
+    return await runtime.find_cells(sheet, query)
 
 
 @router.post("/sheets/{sheet}/rows", response_model=InsertRowsResponse)

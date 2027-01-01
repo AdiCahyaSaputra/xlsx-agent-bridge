@@ -48,6 +48,51 @@ def _validate_rectangular_values(
     return row_count, col_count
 
 
+def resolve_write_target_address(
+    *,
+    address: str,
+    values: list[list[Any]],
+    max_cells: int,
+) -> tuple[str, int, int]:
+    """Validate values and return (normalized_target_address, row_count, col_count)."""
+    row_count, col_count = _validate_rectangular_values(values, max_cells)
+    bounds = parse_range_address(address, max_cells)
+
+    if bounds.is_single_cell:
+        end_row = bounds.start_row + row_count - 1
+        end_col = bounds.start_col + col_count - 1
+        exceeds_sheet = end_row > MAX_EXCEL_ROWS or end_col > MAX_EXCEL_COLUMNS
+
+        if exceeds_sheet:
+            raise BridgeError(
+                code=ErrorCode.INVALID_RANGE,
+                message="Write target exceeds Excel worksheet bounds.",
+            )
+
+        target_address = format_range_address(
+            start_row=bounds.start_row,
+            start_col=bounds.start_col,
+            end_row=end_row,
+            end_col=end_col,
+        )
+    else:
+        shape_matches = bounds.row_count == row_count and bounds.column_count == col_count
+
+        if not shape_matches:
+            raise BridgeError(
+                code=ErrorCode.INVALID_PAYLOAD,
+                message=(
+                    f"Range {bounds.normalized_address} expects "
+                    f"{bounds.row_count}x{bounds.column_count} values, "
+                    f"got {row_count}x{col_count}."
+                ),
+            )
+
+        target_address = bounds.normalized_address
+
+    return target_address, row_count, col_count
+
+
 class ExcelWriter:
     """Writes values, formulas, rows, formatting, and explicit saves to Excel."""
 
@@ -67,44 +112,11 @@ class ExcelWriter:
         values: list[list[Any]],
     ) -> dict[str, Any]:
         """Write a 2D block of values into a worksheet range without saving."""
-        row_count, col_count = _validate_rectangular_values(
-            values,
-            self.session.max_range_cells,
+        target_address, row_count, col_count = resolve_write_target_address(
+            address=address,
+            values=values,
+            max_cells=self.session.max_range_cells,
         )
-        bounds = parse_range_address(address, self.session.max_range_cells)
-
-        if bounds.is_single_cell:
-            end_row = bounds.start_row + row_count - 1
-            end_col = bounds.start_col + col_count - 1
-            exceeds_sheet = end_row > MAX_EXCEL_ROWS or end_col > MAX_EXCEL_COLUMNS
-
-            if exceeds_sheet:
-                raise BridgeError(
-                    code=ErrorCode.INVALID_RANGE,
-                    message="Write target exceeds Excel worksheet bounds.",
-                )
-
-            target_address = format_range_address(
-                start_row=bounds.start_row,
-                start_col=bounds.start_col,
-                end_row=end_row,
-                end_col=end_col,
-            )
-        else:
-            shape_matches = bounds.row_count == row_count and bounds.column_count == col_count
-
-            if not shape_matches:
-                raise BridgeError(
-                    code=ErrorCode.INVALID_PAYLOAD,
-                    message=(
-                        f"Range {bounds.normalized_address} expects "
-                        f"{bounds.row_count}x{bounds.column_count} values, "
-                        f"got {row_count}x{col_count}."
-                    ),
-                )
-
-            target_address = bounds.normalized_address
-
         ws = self.session.get_sheet(sheet)
 
         try:

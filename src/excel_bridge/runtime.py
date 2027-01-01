@@ -2,20 +2,27 @@
 
 from pathlib import Path
 from typing import Any
+from uuid import uuid4
 
 from excel_bridge.config import BridgeConfig
 from excel_bridge.core.change_detector import ChangeDetector
 from excel_bridge.core.operation_queue import OperationQueue
-from excel_bridge.core.revision import RevisionManager
+from excel_bridge.core.revision import RevisionManager, compute_range_hash
 from excel_bridge.core.workbook_session import WorkbookSession
-from excel_bridge.core.worker import ExcelWorker
+from excel_bridge.core.worker import ExcelWorker, WorkerState
 from excel_bridge.excel.adapter import ExcelAdapter
+from excel_bridge.excel.reader import ExcelReader
+from excel_bridge.excel.serializer import parse_range_address
+from excel_bridge.excel.writer import ExcelWriter, resolve_write_target_address
 from excel_bridge.models.changes import ChangesResponse
+from excel_bridge.models.common import BridgeError, ConnectionStatus, DisconnectionReason, ErrorCode
 from excel_bridge.models.range import (
+    FindCellsMatch,
     InsertRowsResponse,
     RangeFormatting,
     ReadFormulasResponse,
     ReadRangeResponse,
+    UsedRangeResponse,
     WriteRangeResponse,
 )
 from excel_bridge.models.workbook import (
@@ -36,11 +43,12 @@ class BridgeRuntime:
         workbook_path: Path,
         config: BridgeConfig,
         api_token: str,
+        adapter: ExcelAdapter | None = None,
     ) -> None:
-        self.workbook_path = workbook_path
+        self.workbook_path = workbook_path.expanduser().resolve()
         self.config = config
         self.api_token = api_token
-        self.adapter = ExcelAdapter()
+        self.adapter = adapter or ExcelAdapter()
         self.worker = ExcelWorker(max_queue_size=config.max_queue_size)
         self.queue = OperationQueue(
             worker=self.worker,
@@ -53,34 +61,135 @@ class BridgeRuntime:
             max_history=config.max_change_history,
         )
         self.session: WorkbookSession | None = None
+        self._reader: ExcelReader | None = None
+        self._writer: ExcelWriter | None = None
+
+    def _require_components(self) -> tuple[WorkbookSession, ExcelReader, ExcelWriter]:
+        is_unattached = self.session is None or self._reader is None or self._writer is None
+
+        if is_unattached:
+            raise BridgeError(
+                code=ErrorCode.WORKBOOK_NOT_CONNECTED,
+                message="Bridge runtime is not connected to an open workbook.",
+                reason=DisconnectionReason.WORKBOOK_CLOSED,
+            )
+
+        assert self.session is not None
+        assert self._reader is not None
+        assert self._writer is not None
+
+        return self.session, self._reader, self._writer
+
+    def _attach_on_worker(self) -> WorkbookSession:
+        session = self.adapter.create_session(
+            workbook_path=self.workbook_path,
+            max_range_cells=self.config.max_range_cells,
+        )
+        reader = ExcelReader(session)
+        writer = ExcelWriter(session)
+
+        self.session = session
+        self._reader = reader
+        self._writer = writer
+        self.revisions.set_range_reader(
+            lambda sheet, address: reader.read_range(
+                sheet=sheet,
+                address=address,
+                include_formulas=True,
+            )
+        )
+
+        return session
 
     async def start(self) -> None:
-        """Attach to the target workbook and start worker and polling loops."""
-        raise NotImplementedError("Milestone 2: start BridgeRuntime lifecycle.")
+        """Start the worker thread and attach to the already-open target workbook."""
+        self.worker.start()
+
+        try:
+            await self.queue.execute(operation=self._attach_on_worker)
+        except Exception:
+            self.worker.stop(timeout=self.config.operation_timeout)
+            raise
 
     async def stop(self) -> None:
         """Drain queued operations and release bridge handles without closing Excel."""
-        raise NotImplementedError("Milestone 6: graceful BridgeRuntime shutdown.")
+        if self.worker.state is WorkerState.RUNNING:
+            self.worker.stop(timeout=self.config.operation_timeout)
+
+        self.revisions.set_range_reader(None)
+        self.session = None
+        self._reader = None
+        self._writer = None
 
     async def get_workbook(self) -> WorkbookInfo:
         """Return metadata for the bound workbook."""
-        raise NotImplementedError("Milestone 3: wire get_workbook through OperationQueue.")
+        _, reader, _ = self._require_components()
+
+        return await self.queue.execute(operation=reader.get_workbook)
 
     async def get_workbook_status(self) -> WorkbookStatus:
         """Return connection state, save status, and current revision."""
-        raise NotImplementedError("Milestone 3: wire get_workbook_status through OperationQueue.")
+        is_stopped_or_unattached = (
+            self.session is None or self.worker.state is not WorkerState.RUNNING
+        )
+
+        if is_stopped_or_unattached:
+            return WorkbookStatus(
+                status=ConnectionStatus.DISCONNECTED,
+                disconnection_reason=DisconnectionReason.WORKBOOK_CLOSED,
+                revision=self.revisions.get_revision(),
+            )
+
+        session = self.session
+
+        def inspect_status() -> WorkbookStatus:
+            reason = session.check_connection()
+
+            if reason is not None:
+                return WorkbookStatus(
+                    status=ConnectionStatus.DISCONNECTED,
+                    disconnection_reason=reason,
+                    revision=self.revisions.get_revision(),
+                )
+
+            return WorkbookStatus(
+                status=ConnectionStatus.CONNECTED,
+                workbook_name=session.name,
+                saved=session.is_saved(),
+                revision=self.revisions.get_revision(),
+            )
+
+        return await self.queue.execute(operation=inspect_status)
 
     async def get_sheets(self) -> list[SheetInfo]:
         """List worksheets in the bound workbook."""
-        raise NotImplementedError("Milestone 3: wire get_sheets through OperationQueue.")
+        _, reader, _ = self._require_components()
+
+        return await self.queue.execute(operation=reader.get_sheets)
 
     async def get_selection(self) -> SelectionInfo:
         """Return the active worksheet selection in Excel."""
-        raise NotImplementedError("Milestone 3: wire get_selection through OperationQueue.")
+        _, reader, _ = self._require_components()
+
+        return await self.queue.execute(operation=reader.get_selection)
+
+    async def get_used_range(self, sheet: str) -> UsedRangeResponse:
+        """Return populated range dimensions for a worksheet."""
+        _, reader, _ = self._require_components()
+
+        return await self.queue.execute(operation=lambda: reader.get_used_range(sheet))
+
+    async def find_cells(self, sheet: str, query: str) -> list[FindCellsMatch]:
+        """Search populated worksheet cells for matching text."""
+        _, reader, _ = self._require_components()
+
+        return await self.queue.execute(operation=lambda: reader.find_cells(sheet, query))
 
     async def save_workbook(self) -> SaveResult:
         """Explicitly save the bound workbook."""
-        raise NotImplementedError("Milestone 3: wire save_workbook through OperationQueue.")
+        _, _, writer = self._require_components()
+
+        return await self.queue.execute(operation=writer.save)
 
     async def read_range(
         self,
@@ -90,11 +199,54 @@ class BridgeRuntime:
         include_formulas: bool = False,
     ) -> ReadRangeResponse:
         """Read live values, optional formulas, range hash, and revision."""
-        raise NotImplementedError("Milestone 3: wire read_range through OperationQueue.")
+        _, reader, _ = self._require_components()
+
+        def run_read() -> ReadRangeResponse:
+            raw = reader.read_range(
+                sheet=sheet,
+                address=address,
+                include_formulas=True,
+            )
+            range_hash = compute_range_hash(
+                values=raw["values"],
+                formulas=raw["formulas"],
+            )
+
+            return ReadRangeResponse(
+                sheet=raw["sheet"],
+                address=raw["address"],
+                values=raw["values"],
+                formulas=raw["formulas"] if include_formulas else None,
+                range_hash=range_hash,
+                revision=self.revisions.get_revision(),
+            )
+
+        return await self.queue.execute(operation=run_read)
 
     async def read_formulas(self, sheet: str, address: str) -> ReadFormulasResponse:
         """Read formulas, range hash, and revision for a range."""
-        raise NotImplementedError("Milestone 3: wire read_formulas through OperationQueue.")
+        _, reader, _ = self._require_components()
+
+        def run_read() -> ReadFormulasResponse:
+            raw = reader.read_range(
+                sheet=sheet,
+                address=address,
+                include_formulas=True,
+            )
+            range_hash = compute_range_hash(
+                values=raw["values"],
+                formulas=raw["formulas"],
+            )
+
+            return ReadFormulasResponse(
+                sheet=raw["sheet"],
+                address=raw["address"],
+                formulas=raw["formulas"],
+                range_hash=range_hash,
+                revision=self.revisions.get_revision(),
+            )
+
+        return await self.queue.execute(operation=run_read)
 
     async def write_range(
         self,
@@ -105,7 +257,56 @@ class BridgeRuntime:
         expected_range_hash: str,
     ) -> WriteRangeResponse:
         """Validate expected_range_hash and write values to a range."""
-        raise NotImplementedError("Milestone 3: wire write_range through OperationQueue.")
+        session, reader, writer = self._require_components()
+        operation_id = uuid4().hex
+
+        def run_write() -> WriteRangeResponse:
+            target_address, _, _ = resolve_write_target_address(
+                address=address,
+                values=values,
+                max_cells=session.max_range_cells,
+            )
+            before = reader.read_range(
+                sheet=sheet,
+                address=target_address,
+                include_formulas=True,
+            )
+            actual_hash = compute_range_hash(
+                values=before["values"],
+                formulas=before["formulas"],
+            )
+            self.revisions.assert_write_hash(
+                expected_hash=expected_range_hash,
+                actual_hash=actual_hash,
+                sheet=sheet,
+                address=target_address,
+            )
+
+            writer.write_range(sheet=sheet, address=target_address, values=values)
+            after = reader.read_range(
+                sheet=sheet,
+                address=target_address,
+                include_formulas=True,
+            )
+            new_hash = compute_range_hash(
+                values=after["values"],
+                formulas=after["formulas"],
+            )
+            revision = self.revisions.record_change(
+                operation_id=operation_id,
+                sheet=sheet,
+                address=target_address,
+            )
+
+            return WriteRangeResponse(
+                success=True,
+                sheet=sheet,
+                address=target_address,
+                revision=revision,
+                range_hash=new_hash,
+            )
+
+        return await self.queue.execute(operation=run_write, operation_id=operation_id)
 
     async def set_formula(
         self,
@@ -116,7 +317,53 @@ class BridgeRuntime:
         expected_range_hash: str,
     ) -> WriteRangeResponse:
         """Validate expected_range_hash and write a formula to a range."""
-        raise NotImplementedError("Milestone 3: wire set_formula through OperationQueue.")
+        session, reader, writer = self._require_components()
+        operation_id = uuid4().hex
+
+        def run_set_formula() -> WriteRangeResponse:
+            bounds = parse_range_address(address, session.max_range_cells)
+            target_address = bounds.normalized_address
+            before = reader.read_range(
+                sheet=sheet,
+                address=target_address,
+                include_formulas=True,
+            )
+            actual_hash = compute_range_hash(
+                values=before["values"],
+                formulas=before["formulas"],
+            )
+            self.revisions.assert_write_hash(
+                expected_hash=expected_range_hash,
+                actual_hash=actual_hash,
+                sheet=sheet,
+                address=target_address,
+            )
+
+            writer.set_formula(sheet=sheet, address=target_address, formula=formula)
+            after = reader.read_range(
+                sheet=sheet,
+                address=target_address,
+                include_formulas=True,
+            )
+            new_hash = compute_range_hash(
+                values=after["values"],
+                formulas=after["formulas"],
+            )
+            revision = self.revisions.record_change(
+                operation_id=operation_id,
+                sheet=sheet,
+                address=target_address,
+            )
+
+            return WriteRangeResponse(
+                success=True,
+                sheet=sheet,
+                address=target_address,
+                revision=revision,
+                range_hash=new_hash,
+            )
+
+        return await self.queue.execute(operation=run_set_formula, operation_id=operation_id)
 
     async def clear_range(
         self,
@@ -126,7 +373,53 @@ class BridgeRuntime:
         expected_range_hash: str,
     ) -> WriteRangeResponse:
         """Validate expected_range_hash and clear contents of a range."""
-        raise NotImplementedError("Milestone 3: wire clear_range through OperationQueue.")
+        session, reader, writer = self._require_components()
+        operation_id = uuid4().hex
+
+        def run_clear() -> WriteRangeResponse:
+            bounds = parse_range_address(address, session.max_range_cells)
+            target_address = bounds.normalized_address
+            before = reader.read_range(
+                sheet=sheet,
+                address=target_address,
+                include_formulas=True,
+            )
+            actual_hash = compute_range_hash(
+                values=before["values"],
+                formulas=before["formulas"],
+            )
+            self.revisions.assert_write_hash(
+                expected_hash=expected_range_hash,
+                actual_hash=actual_hash,
+                sheet=sheet,
+                address=target_address,
+            )
+
+            writer.clear_range(sheet, target_address)
+            after = reader.read_range(
+                sheet=sheet,
+                address=target_address,
+                include_formulas=True,
+            )
+            new_hash = compute_range_hash(
+                values=after["values"],
+                formulas=after["formulas"],
+            )
+            revision = self.revisions.record_change(
+                operation_id=operation_id,
+                sheet=sheet,
+                address=target_address,
+            )
+
+            return WriteRangeResponse(
+                success=True,
+                sheet=sheet,
+                address=target_address,
+                revision=revision,
+                range_hash=new_hash,
+            )
+
+        return await self.queue.execute(operation=run_clear, operation_id=operation_id)
 
     async def format_range(
         self,
@@ -136,7 +429,40 @@ class BridgeRuntime:
         formatting: RangeFormatting,
     ) -> WriteRangeResponse:
         """Apply constrained formatting to a range."""
-        raise NotImplementedError("Milestone 3: wire format_range through OperationQueue.")
+        _, reader, writer = self._require_components()
+        operation_id = uuid4().hex
+
+        def run_format() -> WriteRangeResponse:
+            formatted = writer.format_range(
+                sheet=sheet,
+                address=address,
+                formatting=formatting,
+            )
+            target_address = formatted["address"]
+            after = reader.read_range(
+                sheet=sheet,
+                address=target_address,
+                include_formulas=True,
+            )
+            current_hash = compute_range_hash(
+                values=after["values"],
+                formulas=after["formulas"],
+            )
+            revision = self.revisions.record_change(
+                operation_id=operation_id,
+                sheet=sheet,
+                address=target_address,
+            )
+
+            return WriteRangeResponse(
+                success=True,
+                sheet=sheet,
+                address=target_address,
+                revision=revision,
+                range_hash=current_hash,
+            )
+
+        return await self.queue.execute(operation=run_format, operation_id=operation_id)
 
     async def insert_rows(
         self,
@@ -146,7 +472,26 @@ class BridgeRuntime:
         count: int = 1,
     ) -> InsertRowsResponse:
         """Insert one or more rows into a worksheet."""
-        raise NotImplementedError("Milestone 3: wire insert_rows through OperationQueue.")
+        _, _, writer = self._require_components()
+        operation_id = uuid4().hex
+
+        def run_insert() -> InsertRowsResponse:
+            writer.insert_rows(sheet=sheet, row=row, count=count)
+            revision = self.revisions.record_change(
+                operation_id=operation_id,
+                sheet=sheet,
+                address=f"{row}:{row + count - 1}",
+            )
+
+            return InsertRowsResponse(
+                success=True,
+                sheet=sheet,
+                row=row,
+                count=count,
+                revision=revision,
+            )
+
+        return await self.queue.execute(operation=run_insert, operation_id=operation_id)
 
     async def get_changes(self, since_revision: int = 0) -> ChangesResponse:
         """Return recorded manual and bridge changes since a revision."""
