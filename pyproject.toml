@@ -1,0 +1,47 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "excel-agent-bridge"
+version = "0.1.0"
+description = "Local macOS bridge connecting AI coding agents to an already-open Microsoft Excel workbook."
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = [
+    "xlwings",
+    "fastapi",
+    "uvicorn[standard]",
+    "mcp[cli]",
+    "pydantic",
+    "httpx",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest",
+    "pytest-asyncio",
+    "ruff",
+]
+
+[project.scripts]
+excel-bridge = "excel_bridge.cli:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/excel_bridge"]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+testpaths = ["tests"]
+markers = [
+    "integration: tests requiring a running Microsoft Excel instance on macOS",
+]
+
+[tool.ruff]
+target-version = "py312"
+line-length = 100
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM"]
