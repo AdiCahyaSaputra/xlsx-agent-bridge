@@ -50,6 +50,22 @@ class CellValueKind(StrEnum):
     """Discriminators for structured non-primitive cell values."""
 
     EXCEL_ERROR = "excel_error"
+    NON_FINITE_NUMBER = "non_finite_number"
+
+
+class NonFiniteNumberCode(StrEnum):
+    """Canonical tokens for non-finite IEEE 754 floating-point values."""
+
+    NAN = "NaN"
+    INFINITY = "Infinity"
+    NEG_INFINITY = "-Infinity"
+
+
+class NonFiniteNumber(BaseModel):
+    """JSON-safe representation of NaN or infinite numeric values."""
+
+    kind: CellValueKind = CellValueKind.NON_FINITE_NUMBER
+    value: NonFiniteNumberCode
 
 
 class ExcelErrorCode(StrEnum):

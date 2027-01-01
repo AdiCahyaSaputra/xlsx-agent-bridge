@@ -12,6 +12,8 @@ from excel_bridge.models.common import (
     ErrorResponse,
     ExcelCellError,
     ExcelErrorCode,
+    NonFiniteNumber,
+    NonFiniteNumberCode,
 )
 from excel_bridge.models.range import (
     CellGrid,
@@ -61,6 +63,8 @@ __all__ = [
     "HorizontalAlignment",
     "InsertRowsRequest",
     "InsertRowsResponse",
+    "NonFiniteNumber",
+    "NonFiniteNumberCode",
     "RangeFormatting",
     "ReadFormulasResponse",
     "ReadRangeResponse",

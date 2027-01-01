@@ -20,6 +20,7 @@ uv run python -c "import xlwings as xw; print(xw.apps)"
 
 ```bash
 uv run ruff check
-uv run pytest tests/unit
+uv run pytest
+uv run pytest -m integration
 uv run excel-bridge --help
 ```

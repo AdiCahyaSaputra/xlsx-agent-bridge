@@ -33,6 +33,7 @@ packages = ["src/excel_bridge"]
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
+addopts = "-m 'not integration'"
 testpaths = ["tests"]
 markers = [
     "integration: tests requiring a running Microsoft Excel instance on macOS",

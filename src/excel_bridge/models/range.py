@@ -5,9 +5,9 @@ from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from excel_bridge.models.common import ExcelCellError
+from excel_bridge.models.common import ExcelCellError, NonFiniteNumber
 
-type CellScalar = str | int | float | bool | None | ExcelCellError
+type CellScalar = str | int | float | bool | None | ExcelCellError | NonFiniteNumber
 type CellGrid = list[list[CellScalar]]
 
 
