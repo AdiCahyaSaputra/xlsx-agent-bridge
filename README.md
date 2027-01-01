@@ -1,5 +1,7 @@
 # excel-agent-bridge
 
+> Disclaimer: This is just for my personal use, I vibe-coded the project
+
 Local macOS bridge connecting AI coding agents (Codex, Claude Code, Antigravity, or HTTP clients) to an already-open Microsoft Excel workbook while you continue editing Excel live.
 
 See [SPEC.md](SPEC.md) for the full technical design.
