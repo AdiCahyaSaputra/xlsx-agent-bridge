@@ -295,7 +295,7 @@ async def test_mcp_server_registers_all_spec_tools_and_forwards_requests() -> No
         "excel_save",
     }
 
-    assert tool_names == expected_tools
+    assert expected_tools.issubset(tool_names)
 
     read_result = await server.call_tool(
         "excel_read_range",

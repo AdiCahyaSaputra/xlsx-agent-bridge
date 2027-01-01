@@ -1,14 +1,31 @@
 """Runtime configuration and shared environment defaults."""
 
+import os
+from pathlib import Path
+
 from pydantic import BaseModel, ConfigDict, Field
 
 DEFAULT_API_PREFIX = "/v1"
 DEFAULT_HOST = "127.0.0.1"
 DEFAULT_PORT = 8765
 DEFAULT_BRIDGE_URL = f"http://{DEFAULT_HOST}:{DEFAULT_PORT}{DEFAULT_API_PREFIX}"
+DEFAULT_STATE_DIR_NAME = ".excel-bridge"
+AGENT_HEADER_NAME = "X-Excel-Bridge-Agent"
 
 ENV_BRIDGE_URL = "EXCEL_BRIDGE_URL"
 ENV_BRIDGE_TOKEN = "EXCEL_BRIDGE_TOKEN"
+ENV_BRIDGE_AGENT = "EXCEL_BRIDGE_AGENT"
+ENV_BRIDGE_STATE_DIR = "EXCEL_BRIDGE_STATE_DIR"
+
+
+def get_state_dir() -> Path:
+    """Return the local directory storing bridge lock, state, token, and audit logs."""
+    override = os.getenv(ENV_BRIDGE_STATE_DIR)
+
+    if override:
+        return Path(override).expanduser().resolve()
+
+    return (Path.home() / DEFAULT_STATE_DIR_NAME).resolve()
 
 
 class BridgeConfig(BaseModel):
