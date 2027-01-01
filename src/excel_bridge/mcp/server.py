@@ -154,6 +154,21 @@ def create_mcp_server(client: ExcelBridgeClient | None = None) -> MCPServer:
         return await _run_tool(lambda: bridge_client.get_changes(since_revision))
 
     @server.tool()
+    async def excel_watch_range(sheet: str, address: str) -> dict[str, Any]:
+        """Register a worksheet range for live manual-edit polling."""
+        return await _run_tool(lambda: bridge_client.watch_range(sheet, address))
+
+    @server.tool()
+    async def excel_unwatch_range(sheet: str, address: str) -> dict[str, Any]:
+        """Stop polling a worksheet range for manual edits."""
+        return await _run_tool(lambda: bridge_client.unwatch_range(sheet, address))
+
+    @server.tool()
+    async def excel_list_watched_ranges() -> list[dict[str, Any]]:
+        """List worksheet ranges currently polled for manual edits."""
+        return await _run_tool(bridge_client.list_watched_ranges)
+
+    @server.tool()
     async def excel_save() -> dict[str, Any]:
         """Explicitly save the connected Excel workbook."""
         return await _run_tool(bridge_client.save)

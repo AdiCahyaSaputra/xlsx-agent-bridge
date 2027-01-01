@@ -3,7 +3,7 @@
 from datetime import datetime
 from enum import StrEnum
 
-from pydantic import BaseModel
+from pydantic import BaseModel, ConfigDict, Field
 
 
 class ChangeSource(StrEnum):
@@ -16,8 +16,10 @@ class ChangeSource(StrEnum):
 class WatchedRange(BaseModel):
     """Worksheet range registered for periodic change polling."""
 
-    sheet: str
-    address: str
+    model_config = ConfigDict(extra="forbid")
+
+    sheet: str = Field(min_length=1)
+    address: str = Field(min_length=1)
 
 
 class ChangeEvent(BaseModel):

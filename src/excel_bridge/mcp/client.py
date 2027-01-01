@@ -294,5 +294,22 @@ class ExcelBridgeClient:
             params={"since_revision": since_revision},
         )
 
+    async def list_watched_ranges(self) -> list[dict[str, Any]]:
+        return await self.request(method=HttpMethod.GET, path="/changes/watched")
+
+    async def watch_range(self, sheet: str, address: str) -> dict[str, Any]:
+        return await self.request(
+            method=HttpMethod.POST,
+            path="/changes/watched",
+            payload={"sheet": sheet, "address": address},
+        )
+
+    async def unwatch_range(self, sheet: str, address: str) -> dict[str, Any]:
+        return await self.request(
+            method=HttpMethod.DELETE,
+            path="/changes/watched",
+            payload={"sheet": sheet, "address": address},
+        )
+
     async def save(self) -> dict[str, Any]:
         return await self.request(method=HttpMethod.POST, path="/save")

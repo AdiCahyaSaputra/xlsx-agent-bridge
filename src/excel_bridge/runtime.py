@@ -1,5 +1,7 @@
 """Shared local bridge runtime coordinating Excel, queue, revisions, and polling."""
 
+import asyncio
+from contextlib import suppress
 from pathlib import Path
 from typing import Any
 from uuid import uuid4
@@ -14,7 +16,7 @@ from excel_bridge.excel.adapter import ExcelAdapter
 from excel_bridge.excel.reader import ExcelReader
 from excel_bridge.excel.serializer import parse_range_address
 from excel_bridge.excel.writer import ExcelWriter, resolve_write_target_address
-from excel_bridge.models.changes import ChangesResponse
+from excel_bridge.models.changes import ChangesResponse, WatchedRange
 from excel_bridge.models.common import BridgeError, ConnectionStatus, DisconnectionReason, ErrorCode
 from excel_bridge.models.range import (
     FindCellsMatch,
@@ -63,6 +65,7 @@ class BridgeRuntime:
         self.session: WorkbookSession | None = None
         self._reader: ExcelReader | None = None
         self._writer: ExcelWriter | None = None
+        self._poll_task: asyncio.Task[None] | None = None
 
     def _require_components(self) -> tuple[WorkbookSession, ExcelReader, ExcelWriter]:
         is_unattached = self.session is None or self._reader is None or self._writer is None
@@ -98,11 +101,30 @@ class BridgeRuntime:
                 include_formulas=True,
             )
         )
+        self.change_detector.set_dependencies(
+            hash_reader=self.revisions.get_range_hash,
+            revision_advancer=self.revisions.advance_revision,
+        )
 
         return session
 
+    async def _poll_loop(self) -> None:
+        while True:
+            await asyncio.sleep(self.config.poll_interval)
+
+            if not self.change_detector.has_watched_ranges():
+                continue
+
+            if self.worker.state is not WorkerState.RUNNING:
+                return
+
+            try:
+                await self.queue.execute(operation=self.change_detector.poll)
+            except BridgeError:
+                continue
+
     async def start(self) -> None:
-        """Start the worker thread and attach to the already-open target workbook."""
+        """Start the worker thread, attach to the target workbook, and start polling."""
         self.worker.start()
 
         try:
@@ -111,11 +133,22 @@ class BridgeRuntime:
             self.worker.stop(timeout=self.config.operation_timeout)
             raise
 
+        self._poll_task = asyncio.create_task(self._poll_loop(), name="excel-bridge-poller")
+
     async def stop(self) -> None:
-        """Drain queued operations and release bridge handles without closing Excel."""
+        """Stop polling, drain queued operations, and release handles without closing Excel."""
+        if self._poll_task is not None:
+            self._poll_task.cancel()
+
+            with suppress(asyncio.CancelledError):
+                await self._poll_task
+
+            self._poll_task = None
+
         if self.worker.state is WorkerState.RUNNING:
             self.worker.stop(timeout=self.config.operation_timeout)
 
+        self.change_detector.set_dependencies(hash_reader=None, revision_advancer=None)
         self.revisions.set_range_reader(None)
         self.session = None
         self._reader = None
@@ -297,6 +330,11 @@ class BridgeRuntime:
                 sheet=sheet,
                 address=target_address,
             )
+            self.change_detector.record_bridge_change(
+                revision=revision,
+                sheet=sheet,
+                address=target_address,
+            )
 
             return WriteRangeResponse(
                 success=True,
@@ -351,6 +389,11 @@ class BridgeRuntime:
             )
             revision = self.revisions.record_change(
                 operation_id=operation_id,
+                sheet=sheet,
+                address=target_address,
+            )
+            self.change_detector.record_bridge_change(
+                revision=revision,
                 sheet=sheet,
                 address=target_address,
             )
@@ -410,6 +453,11 @@ class BridgeRuntime:
                 sheet=sheet,
                 address=target_address,
             )
+            self.change_detector.record_bridge_change(
+                revision=revision,
+                sheet=sheet,
+                address=target_address,
+            )
 
             return WriteRangeResponse(
                 success=True,
@@ -453,6 +501,11 @@ class BridgeRuntime:
                 sheet=sheet,
                 address=target_address,
             )
+            self.change_detector.record_bridge_change(
+                revision=revision,
+                sheet=sheet,
+                address=target_address,
+            )
 
             return WriteRangeResponse(
                 success=True,
@@ -477,10 +530,16 @@ class BridgeRuntime:
 
         def run_insert() -> InsertRowsResponse:
             writer.insert_rows(sheet=sheet, row=row, count=count)
+            row_address = f"{row}:{row + count - 1}"
             revision = self.revisions.record_change(
                 operation_id=operation_id,
                 sheet=sheet,
-                address=f"{row}:{row + count - 1}",
+                address=row_address,
+            )
+            self.change_detector.record_bridge_change(
+                revision=revision,
+                sheet=sheet,
+                address=row_address,
             )
 
             return InsertRowsResponse(
@@ -493,6 +552,29 @@ class BridgeRuntime:
 
         return await self.queue.execute(operation=run_insert, operation_id=operation_id)
 
+    async def register_watched_range(self, sheet: str, address: str) -> WatchedRange:
+        """Register a range for periodic manual-edit polling."""
+        session, _, _ = self._require_components()
+
+        def run_register() -> WatchedRange:
+            parse_range_address(address, session.max_range_cells)
+            session.get_sheet(sheet)
+
+            return self.change_detector.register_range(sheet, address)
+
+        return await self.queue.execute(operation=run_register)
+
+    async def unregister_watched_range(self, sheet: str, address: str) -> WatchedRange:
+        """Remove a range from periodic manual-edit polling."""
+        return self.change_detector.unregister_range(sheet, address)
+
+    async def list_watched_ranges(self) -> list[WatchedRange]:
+        """List all ranges currently monitored for manual edits."""
+        return self.change_detector.list_watched_ranges()
+
     async def get_changes(self, since_revision: int = 0) -> ChangesResponse:
         """Return recorded manual and bridge changes since a revision."""
-        raise NotImplementedError("Milestone 5: wire get_changes to ChangeDetector.")
+        return ChangesResponse(
+            current_revision=self.revisions.get_revision(),
+            changes=self.change_detector.get_changes(since_revision),
+        )
