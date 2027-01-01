@@ -120,3 +120,43 @@ def test_workbook_session_lookup_and_saved_state(tmp_path: Path) -> None:
         session.get_sheet("MissingSheet")
 
     assert exc_info.value.code is ErrorCode.SHEET_NOT_FOUND
+
+
+def test_check_connection_detects_macos_index_shift_to_another_workbook(
+    tmp_path: Path,
+) -> None:
+    target = tmp_path / "accounting.xlsx"
+    other = tmp_path / "PERSONAL.XLSB"
+    target.write_bytes(b"")
+    other.write_bytes(b"")
+
+    shifted_book = _make_fake_book(name="PERSONAL.XLSB", fullname=str(other))
+    session = WorkbookSession(
+        workbook=shifted_book,
+        workbook_path=target,
+        session_id="sess-shift",
+    )
+
+    assert session.check_connection() is DisconnectionReason.WORKBOOK_CLOSED
+
+
+def test_get_sheet_classifies_closed_workbook_errors(tmp_path: Path) -> None:
+    class ClosedWorkbook:
+        @property
+        def sheets(self) -> list:
+            raise RuntimeError("OSERROR: -1728 The object you are trying to access does not exist")
+
+    session = WorkbookSession(
+        workbook=ClosedWorkbook(),
+        workbook_path=tmp_path / "accounting.xlsx",
+        session_id="sess-closed",
+    )
+
+    with pytest.raises(BridgeError) as exc_info:
+        session.get_sheet("Journal")
+
+    assert exc_info.value.code is ErrorCode.WORKBOOK_NOT_CONNECTED
+    assert exc_info.value.reason in (
+        DisconnectionReason.WORKBOOK_CLOSED,
+        DisconnectionReason.EXCEL_QUIT,
+    )

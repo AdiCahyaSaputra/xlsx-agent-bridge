@@ -19,7 +19,7 @@ def test_cli_parses_start_command_defaults() -> None:
 
 @pytest.mark.parametrize(
     "command",
-    [CliCommand.STATUS, CliCommand.STOP, CliCommand.INFO],
+    [CliCommand.STATUS, CliCommand.STOP, CliCommand.INFO, CliCommand.BACKUP],
 )
 def test_cli_parses_management_commands(command: CliCommand) -> None:
     parser = build_parser()

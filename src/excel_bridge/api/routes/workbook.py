@@ -20,6 +20,12 @@ async def get_workbook_status(runtime: RuntimeDep, _auth: AuthDep) -> WorkbookSt
     return await runtime.get_workbook_status()
 
 
+@router.post("/workbook/reconnect", response_model=WorkbookStatus)
+async def reconnect_workbook(runtime: RuntimeDep, _auth: AuthDep) -> WorkbookStatus:
+    """Re-attach to the bound workbook after disconnection."""
+    return await runtime.reconnect()
+
+
 @router.get("/selection", response_model=SelectionInfo)
 async def get_selection(runtime: RuntimeDep, _auth: AuthDep) -> SelectionInfo:
     """Return the active worksheet selection."""

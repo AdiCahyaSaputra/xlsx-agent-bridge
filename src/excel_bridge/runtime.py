@@ -154,6 +154,27 @@ class BridgeRuntime:
         self._reader = None
         self._writer = None
 
+    async def reconnect(self) -> WorkbookStatus:
+        """Re-attach to the target workbook after Excel or workbook disconnection."""
+        if self.worker.state is not WorkerState.RUNNING:
+            self.worker.start()
+
+        def run_reconnect() -> WorkbookStatus:
+            session = self._attach_on_worker()
+            watched = self.change_detector.list_watched_ranges()
+
+            for item in watched:
+                self.change_detector.register_range(item.sheet, item.address)
+
+            return WorkbookStatus(
+                status=ConnectionStatus.CONNECTED,
+                workbook_name=session.name,
+                saved=session.is_saved(),
+                revision=self.revisions.get_revision(),
+            )
+
+        return await self.queue.execute(operation=run_reconnect)
+
     async def get_workbook(self) -> WorkbookInfo:
         """Return metadata for the bound workbook."""
         _, reader, _ = self._require_components()

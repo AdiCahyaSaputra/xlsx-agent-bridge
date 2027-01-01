@@ -797,18 +797,18 @@ Separate Excel-free unit tests from live Excel integration tests.
 
 ### MVP acceptance checklist
 
-- [ ] Attach to an already-open Excel workbook
-- [ ] Read cell values and formulas
-- [ ] Write values and formulas into the active workbook
-- [ ] Display agent edits immediately in Excel
-- [ ] Detect manual changes in registered watched ranges
-- [ ] Prevent stale writes using range hashes
-- [ ] Connect Codex through MCP
-- [ ] Connect Claude Code through MCP
-- [ ] Expose the same operations over HTTP
-- [ ] Serialize all Excel automation operations through one worker thread
-- [ ] Handle Excel closing or becoming unavailable
-- [ ] Save only when explicitly requested
+- [x] Attach to an already-open Excel workbook
+- [x] Read cell values and formulas
+- [x] Write values and formulas into the active workbook
+- [x] Display agent edits immediately in Excel
+- [x] Detect manual changes in registered watched ranges
+- [x] Prevent stale writes using range hashes
+- [x] Connect Codex through MCP
+- [x] Connect Claude Code through MCP
+- [x] Expose the same operations over HTTP
+- [x] Serialize all Excel automation operations through one worker thread
+- [x] Handle Excel closing or becoming unavailable
+- [x] Save only when explicitly requested
 
 ## 14. Implementation milestones
 

@@ -84,7 +84,8 @@ def classify_excel_exception(
     )
 
 
-def _resolve_book_path(book: Any) -> Path | None:
+def resolve_book_path(book: Any) -> Path | None:
+    """Resolve a workbook's local filesystem path, returning None if unsaved or remote."""
     try:
         raw_fullname = book.fullname
     except Exception:
@@ -103,6 +104,25 @@ def _resolve_book_path(book: Any) -> Path | None:
         return Path(cleaned).expanduser().resolve()
     except OSError:
         return None
+
+
+def _rebind_book_by_name(*, app: Any, book: Any, expected_path: Path) -> Any:
+    """Prefer a name-keyed xlwings Book reference so closing a book never shifts indices."""
+    books_collection = getattr(app, "books", None)
+    getitem = getattr(books_collection, "__getitem__", None)
+
+    if not callable(getitem):
+        return book
+
+    try:
+        named_book = books_collection[book.name]
+    except Exception:
+        return book
+
+    if resolve_book_path(named_book) == expected_path:
+        return named_book
+
+    return book
 
 
 class ExcelAdapter:
@@ -137,16 +157,22 @@ class ExcelAdapter:
                 raise classify_excel_exception(exc, self._apps_provider) from exc
 
             for book in books:
-                resolved = _resolve_book_path(book)
+                resolved = resolve_book_path(book)
 
                 if resolved == target:
+                    bound_book = _rebind_book_by_name(
+                        app=app,
+                        book=book,
+                        expected_path=target,
+                    )
+
                     try:
-                        _ = book.name
-                        _ = len(book.sheets)
+                        _ = bound_book.name
+                        _ = len(bound_book.sheets)
                     except Exception as exc:
                         raise classify_excel_exception(exc, self._apps_provider) from exc
 
-                    return book
+                    return bound_book
 
         raise BridgeError(
             code=ErrorCode.WORKBOOK_NOT_CONNECTED,
